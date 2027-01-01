@@ -3057,6 +3057,33 @@ function addIngredientToDish(graph, dish, ingredientId, options = {}) {
 }
 
 /**
+ * Returns true when an acceptedOverrides key refers to `ingredientId` exactly,
+ * including pair keys (`idA::idB`, `warn_pair_idA::idB`) and warning IDs.
+ * Substring matching is unsafe because IDs such as `ing_garlic` prefix `ing_garlic_black`.
+ * @param {string} key
+ * @param {string} ingredientId
+ * @returns {boolean}
+ */
+function overrideKeyInvolvesIngredient(key, ingredientId) {
+  if (!key || !ingredientId) return false;
+  if (key === ingredientId) return true;
+  if (key === `warn_missing_${ingredientId}`) return true;
+
+  const pairBody = key.startsWith("warn_pair_") ? key.slice("warn_pair_".length) : key;
+  if (pairBody.includes("::")) {
+    const [idA, idB] = pairBody.split("::");
+    if (idA === ingredientId || idB === ingredientId) return true;
+  }
+
+  if (key.startsWith("warn_sauce_") && key.endsWith(`_${ingredientId}`)) {
+    const before = key.charAt(key.length - ingredientId.length - 1);
+    return before === "_";
+  }
+
+  return false;
+}
+
+/**
  * Removes an ingredient from a dish and cleans up any override flags that depended solely on it.
  * (Requirement 9.5: Removal and revision must invalidate stale warnings and overrides.)
  *
@@ -3069,7 +3096,7 @@ function removeIngredientFromDish(dish, ingredientId) {
   const nextIngredients = dish.ingredients.filter((i) => i.ingredientId !== ingredientId);
   const nextOverrides = {};
   for (const [k, v] of Object.entries(dish.acceptedOverrides || {})) {
-    if (k !== ingredientId && !k.includes(ingredientId)) {
+    if (!overrideKeyInvolvesIngredient(k, ingredientId)) {
       nextOverrides[k] = v;
     }
   }
@@ -3800,7 +3827,7 @@ function parseIngredientLine(rawLine, knowledgeGraph = null) {
   }
 
   const norm = normalizeUnicodeFractions(working);
-  const numPattern = "(?:\\d+\\s+\\d+\\/\\d+|\\d+\\/\\d+|\\d+(?:\\.\\d+)?)";
+  const numPattern = "(?:\\d+\\s+\\d+\\/\\d+|\\d+\\/\\d+|\\d+\\.\\d+|\\.\\d+|\\d+)";
   const rangeRegex = new RegExp(`^(${numPattern})(?:\\s*(?:-|–|to)\\s*(${numPattern}))?\\s*(.*)$`, "i");
 
   let quantity = 1;
@@ -4012,7 +4039,9 @@ function formatCulinaryQuantity(value, unit = "whole") {
   const rem = value - whole;
 
   if (Math.abs(rem) < 0.06) {
-    return String(whole || 1);
+    // Values below 0.5 must not collapse to "1" via `whole || 1` (e.g. 0.04 → "1").
+    if (whole === 0) return String(Number(value.toFixed(2)));
+    return String(whole);
   }
 
   let bestGlyph = "";
@@ -4220,7 +4249,12 @@ function scaleRecipeIngredients(
  */
 function formatTemperatureForSystem(text, unitSystem = "original") {
   if (!text || unitSystem === "original") return String(text || "");
-  let res = String(text).replace(/(\d{3})\s*°\s*F(?:\s*\/\s*\d{2,3}\s*°\s*C)?/g, (match, fStr) => {
+  const src = String(text);
+  // Already dual-labelled temperatures must not be converted a second time.
+  if (/\d\s*°\s*F/i.test(src) && /\d\s*°\s*C/i.test(src)) {
+    return src;
+  }
+  let res = src.replace(/(\d{2,3})\s*°\s*F(?:\s*\/\s*\d{2,3}\s*°\s*C)?/g, (match, fStr) => {
     const f = Number(fStr);
     const c = Math.round(((f - 32) * 5) / 9 / 5) * 5;
     return unitSystem === "metric" ? `${c}°C (${f}°F)` : `${f}°F (${c}°C)`;
@@ -4282,7 +4316,13 @@ const PREPARATION_RETENTION = Object.freeze({
  * @returns {Object}
  */
 function calculateRecipeNutrition(recipeOrDish, nutritionCache, options = {}) {
-  const servings = Math.max(1, Number(options.servings || recipeOrDish?.servings || 4));
+  const recipeServingsRaw = Number(recipeOrDish?.servings || 4);
+  const recipeServings = Math.max(0.5, Number.isFinite(recipeServingsRaw) && recipeServingsRaw > 0 ? recipeServingsRaw : 4);
+  const requestedServings = options.servings != null ? Number(options.servings) : recipeServings;
+  const servings = Math.max(0.5, Number.isFinite(requestedServings) && requestedServings > 0 ? requestedServings : recipeServings);
+  // Ingredient quantities on the recipe are for `recipeServings`. When the caller
+  // asks for a different yield, scale grams so per-serving nutrition stays stable.
+  const scaleFactor = servings / recipeServings;
   const ingredients = Array.isArray(recipeOrDish?.ingredients) ? recipeOrDish.ingredients : [];
 
   const totals = {
@@ -4305,7 +4345,9 @@ function calculateRecipeNutrition(recipeOrDish, nutritionCache, options = {}) {
     if (item.isOptional) continue;
     const ingId = item.ingredientId;
     const cacheEntry = (ingId && nutritionCache?.ingredients?.[ingId]) || null;
-    const grams = resolveIngredientGrams(item, nutritionCache);
+    const rawQty = Number(item.quantity ?? 1);
+    const safeQty = Number.isFinite(rawQty) ? rawQty : 0;
+    const grams = resolveIngredientGrams({ ...item, quantity: safeQty * scaleFactor }, nutritionCache);
     const factor = grams / 100.0;
     const prep = item.preparation || "cooked_default";
     const retention = PREPARATION_RETENTION[prep] || { calories: 1.0, fat: 1.0, sodium: 1.0 };
@@ -4645,51 +4687,76 @@ function buildCookingForEngineersMatrix(recipe, options = {}) {
   // Track when each row has entered active processing
   const rowFirstActiveCol = new Array(numIngs).fill(numCols);
 
+  const contiguousRowRuns = (sortedUniqueRows) => {
+    if (sortedUniqueRows.length === 0) return [];
+    const runs = [];
+    let runStart = sortedUniqueRows[0];
+    let runEnd = sortedUniqueRows[0];
+    for (let i = 1; i < sortedUniqueRows.length; i++) {
+      if (sortedUniqueRows[i] === runEnd + 1) {
+        runEnd = sortedUniqueRows[i];
+      } else {
+        runs.push([runStart, runEnd]);
+        runStart = runEnd = sortedUniqueRows[i];
+      }
+    }
+    runs.push([runStart, runEnd]);
+    return runs;
+  };
+
   rawSteps.forEach((step, colIdx) => {
     const rawIndices =
       Array.isArray(step.ingredientIndices) && step.ingredientIndices.length > 0
         ? step.ingredientIndices
         : orderIndices;
 
-    const mappedRows = rawIndices
-      .map((oldIdx) => oldToNewRow.get(oldIdx))
-      .filter((r) => r !== undefined && r >= 0 && r < numIngs)
-      .sort((a, b) => a - b);
+    const mappedRows = [
+      ...new Set(
+        rawIndices
+          .map((oldIdx) => oldToNewRow.get(oldIdx))
+          .filter((r) => r !== undefined && r >= 0 && r < numIngs)
+      )
+    ].sort((a, b) => a - b);
 
     const isFinalStep = colIdx === numCols - 1;
-    const minRow = isFinalStep ? 0 : mappedRows.length > 0 ? mappedRows[0] : 0;
-    const maxRow = isFinalStep
-      ? numIngs - 1
+    // HTML rowspan can only cover contiguous rows. Non-final steps with gaps
+    // (e.g. butter + potatoes, skipping the mirepoix) must emit one action cell
+    // per contiguous run instead of swallowing unrelated ingredients in between.
+    const runs = isFinalStep
+      ? [[0, numIngs - 1]]
       : mappedRows.length > 0
-      ? mappedRows[mappedRows.length - 1]
-      : numIngs - 1;
-    const span = Math.max(1, maxRow - minRow + 1);
+        ? contiguousRowRuns(mappedRows)
+        : [[0, numIngs - 1]];
 
-    for (let r = minRow; r <= maxRow; r++) {
-      if (colIdx < rowFirstActiveCol[r]) {
-        rowFirstActiveCol[r] = colIdx;
+    for (const [minRow, maxRow] of runs) {
+      const span = Math.max(1, maxRow - minRow + 1);
+
+      for (let r = minRow; r <= maxRow; r++) {
+        if (colIdx < rowFirstActiveCol[r]) {
+          rowFirstActiveCol[r] = colIdx;
+        }
       }
-    }
 
-    grid[minRow][colIdx] = {
-      type: "action",
-      rowspan: span,
-      colspan: 1,
-      step: {
-        ...step,
-        formattedTemperature: formatTemperatureForSystem(step.temperature || "", unitSystem)
-      },
-      label: step.actionVerb || `Stage ${colIdx + 1}`
-    };
-
-    for (let r = minRow + 1; r <= maxRow; r++) {
-      grid[r][colIdx] = {
-        type: "covered",
-        rowspan: 0,
-        colspan: 0,
-        step: null,
-        label: ""
+      grid[minRow][colIdx] = {
+        type: "action",
+        rowspan: span,
+        colspan: 1,
+        step: {
+          ...step,
+          formattedTemperature: formatTemperatureForSystem(step.temperature || "", unitSystem)
+        },
+        label: step.actionVerb || `Stage ${colIdx + 1}`
       };
+
+      for (let r = minRow + 1; r <= maxRow; r++) {
+        grid[r][colIdx] = {
+          type: "covered",
+          rowspan: 0,
+          colspan: 0,
+          step: null,
+          label: ""
+        };
+      }
     }
   });
 
@@ -4890,6 +4957,25 @@ const ACTION_VERB_PATTERNS = [
   { regex: /\b(plate|serve|garnish|top|drizzle|toss|fold)\b/i, verb: "Fold & Plate", phase: "Finish & Plate" }
 ];
 
+/**
+ * Allows only http(s) recipe source URLs so imported `javascript:` / `data:` links cannot execute.
+ * @param {unknown} url
+ * @returns {string}
+ */
+function sanitizeRecipeSourceUrl(url) {
+  const raw = String(url || "").trim();
+  if (!raw) return "";
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.href;
+    }
+  } catch {
+    return "";
+  }
+  return "";
+}
+
 function normalizeRecipeRecord(raw, knowledgeGraph = null) {
   if (!raw || typeof raw !== "object") {
     throw new Error("Invalid recipe record.");
@@ -4899,9 +4985,12 @@ function normalizeRecipeRecord(raw, knowledgeGraph = null) {
   const title = String(raw.title || raw.name || "Untitled Recipe").trim();
   const author = String(raw.author || raw.chefName || "User Kitchen").trim();
   const collectionId = String(raw.collectionId || "user_custom").trim();
-  const prepTimeMinutes = Math.max(0, Number(raw.prepTimeMinutes ?? 15));
-  const cookTimeMinutes = Math.max(0, Number(raw.cookTimeMinutes ?? 20));
-  const servings = Math.max(1, Number(raw.servings ?? 4));
+  const prepRaw = Number(raw.prepTimeMinutes ?? 15);
+  const cookRaw = Number(raw.cookTimeMinutes ?? 20);
+  const servingsRaw = Number(raw.servings ?? 4);
+  const prepTimeMinutes = Math.max(0, Number.isFinite(prepRaw) ? prepRaw : 15);
+  const cookTimeMinutes = Math.max(0, Number.isFinite(cookRaw) ? cookRaw : 20);
+  const servings = Math.max(1, Number.isFinite(servingsRaw) ? servingsRaw : 4);
 
   const rawIngs = Array.isArray(raw.ingredients) ? raw.ingredients : [];
   const ingredients = rawIngs.map((item) => {
@@ -4927,7 +5016,10 @@ function normalizeRecipeRecord(raw, knowledgeGraph = null) {
     return {
       ingredientId: resolvedId || null,
       name: String(item.name || resolvedId || "Ingredient").trim(),
-      quantity: Number(item.quantity ?? 1),
+      quantity: (() => {
+        const qty = Number(item.quantity ?? 1);
+        return Number.isFinite(qty) ? qty : 1;
+      })(),
       unit: String(item.unit || "whole").trim(),
       preparation: String(item.preparation || "cooked_default").trim(),
       preparationNote: String(item.preparationNote || "").trim(),
@@ -5020,7 +5112,7 @@ function normalizeRecipeRecord(raw, knowledgeGraph = null) {
     chefId: raw.chefId || null,
     collectionId,
     sourceTitle: String(raw.sourceTitle || "Local Culinary Collection").trim(),
-    sourceUrl: String(raw.sourceUrl || "").trim(),
+    sourceUrl: sanitizeRecipeSourceUrl(raw.sourceUrl),
     licenseNote: String(
       raw.licenseNote || "Original or user-personalized recipe formulation stored locally."
     ).trim(),
@@ -5874,7 +5966,12 @@ class CulinaryStorage {
   }
 
   async importBackupJson(jsonString, options = {}) {
-    const { conflictMode = "merge" } = options;
+    const conflictMode =
+      typeof options === "string"
+        ? options
+        : options && typeof options === "object" && options.conflictMode
+          ? options.conflictMode
+          : "merge";
 
     if (typeof jsonString !== "string" || jsonString.trim().length === 0) {
       throw new Error("Import failed: Backup input is empty or not a string.");
@@ -9260,7 +9357,7 @@ class CulinaryAppController {
           const mult = Number(target.dataset.mult || 1);
           const activeRec = this.getActiveRecipe();
           const base = activeRec ? Number(activeRec.servings || 4) : 4;
-          this.state.recipeTargetServings = Math.max(1, Math.round(base * mult));
+          this.state.recipeTargetServings = Math.max(0.5, Number((base * mult).toFixed(2)));
           this.render();
           break;
         }
@@ -9725,6 +9822,9 @@ class CulinaryAppController {
 
     this.root.addEventListener("focusin", (e) => {
       if (e.target.id === "ingredient-search-input") {
+        // Keep the dropdown closed while an override confirmation is visible so
+        // the popover cannot intercept clicks on the Include Anyway button.
+        if (this.state.pendingOverrideCandidate) return;
         this.state.autocompleteOpen = true;
         this.renderSearchDropdownOnly();
       }
@@ -10009,7 +10109,10 @@ class CulinaryAppController {
       }
     }
 
-    if (focusedElementSelector) {
+    if (this.state.pendingOverrideCandidate) {
+      const overrideBtn = this.root.querySelector("[data-action='confirm-override-add']");
+      if (overrideBtn) overrideBtn.focus();
+    } else if (focusedElementSelector) {
       const elToFocus = this.root.querySelector(focusedElementSelector);
       if (elToFocus) {
         elToFocus.focus();
@@ -12516,9 +12619,9 @@ class CulinaryAppController {
                 }m ·
                       Difficulty: ${escapeHtml(activeRec.difficulty)}
                       ${
-                        activeRec.sourceUrl
+                        sanitizeRecipeSourceUrl(activeRec.sourceUrl)
                           ? ` · <a href="${escapeHtml(
-                              activeRec.sourceUrl
+                              sanitizeRecipeSourceUrl(activeRec.sourceUrl)
                             )}" target="_blank" rel="noopener noreferrer">Source Reference ↗</a>`
                           : ""
                       }
@@ -12576,7 +12679,7 @@ class CulinaryAppController {
                     <div class="segmented-control segmented-control-full">
                       ${[0.5, 1, 1.5, 2, 3]
                         .map((mult) => {
-                          const s = Math.max(1, Math.round(activeRec.servings * mult));
+                          const s = Math.max(0.5, Number((activeRec.servings * mult).toFixed(2)));
                           const active = targetServings === s;
                           return `<button type="button" class="seg-btn ${
                             active ? "seg-btn-active" : ""

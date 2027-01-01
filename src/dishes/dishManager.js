@@ -122,6 +122,33 @@ export function addIngredientToDish(graph, dish, ingredientId, options = {}) {
 }
 
 /**
+ * Returns true when an acceptedOverrides key refers to `ingredientId` exactly,
+ * including pair keys (`idA::idB`, `warn_pair_idA::idB`) and warning IDs.
+ * Substring matching is unsafe because IDs such as `ing_garlic` prefix `ing_garlic_black`.
+ * @param {string} key
+ * @param {string} ingredientId
+ * @returns {boolean}
+ */
+export function overrideKeyInvolvesIngredient(key, ingredientId) {
+  if (!key || !ingredientId) return false;
+  if (key === ingredientId) return true;
+  if (key === `warn_missing_${ingredientId}`) return true;
+
+  const pairBody = key.startsWith("warn_pair_") ? key.slice("warn_pair_".length) : key;
+  if (pairBody.includes("::")) {
+    const [idA, idB] = pairBody.split("::");
+    if (idA === ingredientId || idB === ingredientId) return true;
+  }
+
+  if (key.startsWith("warn_sauce_") && key.endsWith(`_${ingredientId}`)) {
+    const before = key.charAt(key.length - ingredientId.length - 1);
+    return before === "_";
+  }
+
+  return false;
+}
+
+/**
  * Removes an ingredient from a dish and cleans up any override flags that depended solely on it.
  * (Requirement 9.5: Removal and revision must invalidate stale warnings and overrides.)
  *
@@ -134,7 +161,7 @@ export function removeIngredientFromDish(dish, ingredientId) {
   const nextIngredients = dish.ingredients.filter((i) => i.ingredientId !== ingredientId);
   const nextOverrides = {};
   for (const [k, v] of Object.entries(dish.acceptedOverrides || {})) {
-    if (k !== ingredientId && !k.includes(ingredientId)) {
+    if (!overrideKeyInvolvesIngredient(k, ingredientId)) {
       nextOverrides[k] = v;
     }
   }

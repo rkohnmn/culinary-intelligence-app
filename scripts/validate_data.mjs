@@ -72,6 +72,23 @@ for (const rec of dataset.recipes) {
         `Recipe ${rec.id} Cooking for Engineers matrix column ${col} rowspan sum ${coveredRows} !== rowCount ${matrix.rowCount}`
       );
     }
+
+    // Non-final action spans must cover only ingredients that participate in that step.
+    if (col < rec.steps.length - 1) {
+      const stepIndices = new Set(rec.steps[col].ingredientIndices || []);
+      for (let row = 0; row < matrix.rowCount; row++) {
+        const cell = matrix.grid[row][col];
+        if (cell.type !== "action" || !cell.rowspan) continue;
+        for (let offset = 0; offset < cell.rowspan; offset++) {
+          const covered = matrix.orderedIngredients[row + offset];
+          if (covered && stepIndices.size > 0 && !stepIndices.has(covered.originalIndex)) {
+            errors.push(
+              `Recipe ${rec.id} Cooking for Engineers step ${col + 1} rowspan incorrectly includes ingredient index ${covered.originalIndex}`
+            );
+          }
+        }
+      }
+    }
   }
 }
 

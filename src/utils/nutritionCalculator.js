@@ -43,7 +43,13 @@ const PREPARATION_RETENTION = Object.freeze({
  * @returns {Object}
  */
 export function calculateRecipeNutrition(recipeOrDish, nutritionCache, options = {}) {
-  const servings = Math.max(1, Number(options.servings || recipeOrDish?.servings || 4));
+  const recipeServingsRaw = Number(recipeOrDish?.servings || 4);
+  const recipeServings = Math.max(0.5, Number.isFinite(recipeServingsRaw) && recipeServingsRaw > 0 ? recipeServingsRaw : 4);
+  const requestedServings = options.servings != null ? Number(options.servings) : recipeServings;
+  const servings = Math.max(0.5, Number.isFinite(requestedServings) && requestedServings > 0 ? requestedServings : recipeServings);
+  // Ingredient quantities on the recipe are for `recipeServings`. When the caller
+  // asks for a different yield, scale grams so per-serving nutrition stays stable.
+  const scaleFactor = servings / recipeServings;
   const ingredients = Array.isArray(recipeOrDish?.ingredients) ? recipeOrDish.ingredients : [];
 
   const totals = {
@@ -66,7 +72,9 @@ export function calculateRecipeNutrition(recipeOrDish, nutritionCache, options =
     if (item.isOptional) continue;
     const ingId = item.ingredientId;
     const cacheEntry = (ingId && nutritionCache?.ingredients?.[ingId]) || null;
-    const grams = resolveIngredientGrams(item, nutritionCache);
+    const rawQty = Number(item.quantity ?? 1);
+    const safeQty = Number.isFinite(rawQty) ? rawQty : 0;
+    const grams = resolveIngredientGrams({ ...item, quantity: safeQty * scaleFactor }, nutritionCache);
     const factor = grams / 100.0;
     const prep = item.preparation || "cooked_default";
     const retention = PREPARATION_RETENTION[prep] || { calories: 1.0, fat: 1.0, sodium: 1.0 };

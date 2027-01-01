@@ -54,7 +54,8 @@ import {
   convertRecipeToDish,
   convertDishToRecipeDraft,
   parseRecipeImportPayload,
-  normalizeRecipeRecord
+  normalizeRecipeRecord,
+  sanitizeRecipeSourceUrl
 } from "../recipes/recipeEngine.js";
 
 /**
@@ -1092,7 +1093,7 @@ export class CulinaryAppController {
           const mult = Number(target.dataset.mult || 1);
           const activeRec = this.getActiveRecipe();
           const base = activeRec ? Number(activeRec.servings || 4) : 4;
-          this.state.recipeTargetServings = Math.max(1, Math.round(base * mult));
+          this.state.recipeTargetServings = Math.max(0.5, Number((base * mult).toFixed(2)));
           this.render();
           break;
         }
@@ -1557,6 +1558,9 @@ export class CulinaryAppController {
 
     this.root.addEventListener("focusin", (e) => {
       if (e.target.id === "ingredient-search-input") {
+        // Keep the dropdown closed while an override confirmation is visible so
+        // the popover cannot intercept clicks on the Include Anyway button.
+        if (this.state.pendingOverrideCandidate) return;
         this.state.autocompleteOpen = true;
         this.renderSearchDropdownOnly();
       }
@@ -1841,7 +1845,10 @@ export class CulinaryAppController {
       }
     }
 
-    if (focusedElementSelector) {
+    if (this.state.pendingOverrideCandidate) {
+      const overrideBtn = this.root.querySelector("[data-action='confirm-override-add']");
+      if (overrideBtn) overrideBtn.focus();
+    } else if (focusedElementSelector) {
       const elToFocus = this.root.querySelector(focusedElementSelector);
       if (elToFocus) {
         elToFocus.focus();
@@ -4348,9 +4355,9 @@ export class CulinaryAppController {
                 }m ·
                       Difficulty: ${escapeHtml(activeRec.difficulty)}
                       ${
-                        activeRec.sourceUrl
+                        sanitizeRecipeSourceUrl(activeRec.sourceUrl)
                           ? ` · <a href="${escapeHtml(
-                              activeRec.sourceUrl
+                              sanitizeRecipeSourceUrl(activeRec.sourceUrl)
                             )}" target="_blank" rel="noopener noreferrer">Source Reference ↗</a>`
                           : ""
                       }
@@ -4408,7 +4415,7 @@ export class CulinaryAppController {
                     <div class="segmented-control segmented-control-full">
                       ${[0.5, 1, 1.5, 2, 3]
                         .map((mult) => {
-                          const s = Math.max(1, Math.round(activeRec.servings * mult));
+                          const s = Math.max(0.5, Number((activeRec.servings * mult).toFixed(2)));
                           const active = targetServings === s;
                           return `<button type="button" class="seg-btn ${
                             active ? "seg-btn-active" : ""

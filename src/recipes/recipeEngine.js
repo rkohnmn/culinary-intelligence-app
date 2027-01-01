@@ -15,6 +15,25 @@ const ACTION_VERB_PATTERNS = [
   { regex: /\b(plate|serve|garnish|top|drizzle|toss|fold)\b/i, verb: "Fold & Plate", phase: "Finish & Plate" }
 ];
 
+/**
+ * Allows only http(s) recipe source URLs so imported `javascript:` / `data:` links cannot execute.
+ * @param {unknown} url
+ * @returns {string}
+ */
+export function sanitizeRecipeSourceUrl(url) {
+  const raw = String(url || "").trim();
+  if (!raw) return "";
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.href;
+    }
+  } catch {
+    return "";
+  }
+  return "";
+}
+
 export function normalizeRecipeRecord(raw, knowledgeGraph = null) {
   if (!raw || typeof raw !== "object") {
     throw new Error("Invalid recipe record.");
@@ -24,9 +43,12 @@ export function normalizeRecipeRecord(raw, knowledgeGraph = null) {
   const title = String(raw.title || raw.name || "Untitled Recipe").trim();
   const author = String(raw.author || raw.chefName || "User Kitchen").trim();
   const collectionId = String(raw.collectionId || "user_custom").trim();
-  const prepTimeMinutes = Math.max(0, Number(raw.prepTimeMinutes ?? 15));
-  const cookTimeMinutes = Math.max(0, Number(raw.cookTimeMinutes ?? 20));
-  const servings = Math.max(1, Number(raw.servings ?? 4));
+  const prepRaw = Number(raw.prepTimeMinutes ?? 15);
+  const cookRaw = Number(raw.cookTimeMinutes ?? 20);
+  const servingsRaw = Number(raw.servings ?? 4);
+  const prepTimeMinutes = Math.max(0, Number.isFinite(prepRaw) ? prepRaw : 15);
+  const cookTimeMinutes = Math.max(0, Number.isFinite(cookRaw) ? cookRaw : 20);
+  const servings = Math.max(1, Number.isFinite(servingsRaw) ? servingsRaw : 4);
 
   const rawIngs = Array.isArray(raw.ingredients) ? raw.ingredients : [];
   const ingredients = rawIngs.map((item) => {
@@ -52,7 +74,10 @@ export function normalizeRecipeRecord(raw, knowledgeGraph = null) {
     return {
       ingredientId: resolvedId || null,
       name: String(item.name || resolvedId || "Ingredient").trim(),
-      quantity: Number(item.quantity ?? 1),
+      quantity: (() => {
+        const qty = Number(item.quantity ?? 1);
+        return Number.isFinite(qty) ? qty : 1;
+      })(),
       unit: String(item.unit || "whole").trim(),
       preparation: String(item.preparation || "cooked_default").trim(),
       preparationNote: String(item.preparationNote || "").trim(),
@@ -145,7 +170,7 @@ export function normalizeRecipeRecord(raw, knowledgeGraph = null) {
     chefId: raw.chefId || null,
     collectionId,
     sourceTitle: String(raw.sourceTitle || "Local Culinary Collection").trim(),
-    sourceUrl: String(raw.sourceUrl || "").trim(),
+    sourceUrl: sanitizeRecipeSourceUrl(raw.sourceUrl),
     licenseNote: String(
       raw.licenseNote || "Original or user-personalized recipe formulation stored locally."
     ).trim(),
