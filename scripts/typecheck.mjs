@@ -38,7 +38,9 @@ const MODULES_TO_CHECK = [
   "tests/engine.test.mjs",
   "tests/menu_storage_ai.test.mjs",
   "tests/audit_adversarial.test.mjs",
-  "tests/parser.test.js"
+  "tests/parser.test.js",
+  "tests/phase2_recipes.test.mjs",
+  "tests/audit_fixes.test.mjs"
 ];
 
 for (const rel of MODULES_TO_CHECK) {

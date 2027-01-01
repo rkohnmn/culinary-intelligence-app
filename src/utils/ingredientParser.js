@@ -211,7 +211,7 @@ export function parseIngredientLine(rawLine, knowledgeGraph = null) {
   }
 
   const norm = normalizeUnicodeFractions(working);
-  const numPattern = "(?:\\d+\\s+\\d+\\/\\d+|\\d+\\/\\d+|\\d+(?:\\.\\d+)?)";
+  const numPattern = "(?:\\d+\\s+\\d+\\/\\d+|\\d+\\/\\d+|\\d+\\.\\d+|\\.\\d+|\\d+)";
   const rangeRegex = new RegExp(`^(${numPattern})(?:\\s*(?:-|–|to)\\s*(${numPattern}))?\\s*(.*)$`, "i");
 
   let quantity = 1;

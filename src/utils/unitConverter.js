@@ -78,7 +78,9 @@ export function formatCulinaryQuantity(value, unit = "whole") {
   const rem = value - whole;
 
   if (Math.abs(rem) < 0.06) {
-    return String(whole || 1);
+    // Values below 0.5 must not collapse to "1" via `whole || 1` (e.g. 0.04 → "1").
+    if (whole === 0) return String(Number(value.toFixed(2)));
+    return String(whole);
   }
 
   let bestGlyph = "";
@@ -286,7 +288,12 @@ export function scaleRecipeIngredients(
  */
 export function formatTemperatureForSystem(text, unitSystem = "original") {
   if (!text || unitSystem === "original") return String(text || "");
-  let res = String(text).replace(/(\d{3})\s*°\s*F(?:\s*\/\s*\d{2,3}\s*°\s*C)?/g, (match, fStr) => {
+  const src = String(text);
+  // Already dual-labelled temperatures must not be converted a second time.
+  if (/\d\s*°\s*F/i.test(src) && /\d\s*°\s*C/i.test(src)) {
+    return src;
+  }
+  let res = src.replace(/(\d{2,3})\s*°\s*F(?:\s*\/\s*\d{2,3}\s*°\s*C)?/g, (match, fStr) => {
     const f = Number(fStr);
     const c = Math.round(((f - 32) * 5) / 9 / 5) * 5;
     return unitSystem === "metric" ? `${c}°C (${f}°F)` : `${f}°F (${c}°C)`;

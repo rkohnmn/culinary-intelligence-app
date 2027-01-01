@@ -104,51 +104,76 @@ export function buildCookingForEngineersMatrix(recipe, options = {}) {
   // Track when each row has entered active processing
   const rowFirstActiveCol = new Array(numIngs).fill(numCols);
 
+  const contiguousRowRuns = (sortedUniqueRows) => {
+    if (sortedUniqueRows.length === 0) return [];
+    const runs = [];
+    let runStart = sortedUniqueRows[0];
+    let runEnd = sortedUniqueRows[0];
+    for (let i = 1; i < sortedUniqueRows.length; i++) {
+      if (sortedUniqueRows[i] === runEnd + 1) {
+        runEnd = sortedUniqueRows[i];
+      } else {
+        runs.push([runStart, runEnd]);
+        runStart = runEnd = sortedUniqueRows[i];
+      }
+    }
+    runs.push([runStart, runEnd]);
+    return runs;
+  };
+
   rawSteps.forEach((step, colIdx) => {
     const rawIndices =
       Array.isArray(step.ingredientIndices) && step.ingredientIndices.length > 0
         ? step.ingredientIndices
         : orderIndices;
 
-    const mappedRows = rawIndices
-      .map((oldIdx) => oldToNewRow.get(oldIdx))
-      .filter((r) => r !== undefined && r >= 0 && r < numIngs)
-      .sort((a, b) => a - b);
+    const mappedRows = [
+      ...new Set(
+        rawIndices
+          .map((oldIdx) => oldToNewRow.get(oldIdx))
+          .filter((r) => r !== undefined && r >= 0 && r < numIngs)
+      )
+    ].sort((a, b) => a - b);
 
     const isFinalStep = colIdx === numCols - 1;
-    const minRow = isFinalStep ? 0 : mappedRows.length > 0 ? mappedRows[0] : 0;
-    const maxRow = isFinalStep
-      ? numIngs - 1
+    // HTML rowspan can only cover contiguous rows. Non-final steps with gaps
+    // (e.g. butter + potatoes, skipping the mirepoix) must emit one action cell
+    // per contiguous run instead of swallowing unrelated ingredients in between.
+    const runs = isFinalStep
+      ? [[0, numIngs - 1]]
       : mappedRows.length > 0
-      ? mappedRows[mappedRows.length - 1]
-      : numIngs - 1;
-    const span = Math.max(1, maxRow - minRow + 1);
+        ? contiguousRowRuns(mappedRows)
+        : [[0, numIngs - 1]];
 
-    for (let r = minRow; r <= maxRow; r++) {
-      if (colIdx < rowFirstActiveCol[r]) {
-        rowFirstActiveCol[r] = colIdx;
+    for (const [minRow, maxRow] of runs) {
+      const span = Math.max(1, maxRow - minRow + 1);
+
+      for (let r = minRow; r <= maxRow; r++) {
+        if (colIdx < rowFirstActiveCol[r]) {
+          rowFirstActiveCol[r] = colIdx;
+        }
       }
-    }
 
-    grid[minRow][colIdx] = {
-      type: "action",
-      rowspan: span,
-      colspan: 1,
-      step: {
-        ...step,
-        formattedTemperature: formatTemperatureForSystem(step.temperature || "", unitSystem)
-      },
-      label: step.actionVerb || `Stage ${colIdx + 1}`
-    };
-
-    for (let r = minRow + 1; r <= maxRow; r++) {
-      grid[r][colIdx] = {
-        type: "covered",
-        rowspan: 0,
-        colspan: 0,
-        step: null,
-        label: ""
+      grid[minRow][colIdx] = {
+        type: "action",
+        rowspan: span,
+        colspan: 1,
+        step: {
+          ...step,
+          formattedTemperature: formatTemperatureForSystem(step.temperature || "", unitSystem)
+        },
+        label: step.actionVerb || `Stage ${colIdx + 1}`
       };
+
+      for (let r = minRow + 1; r <= maxRow; r++) {
+        grid[r][colIdx] = {
+          type: "covered",
+          rowspan: 0,
+          colspan: 0,
+          step: null,
+          label: ""
+        };
+      }
     }
   });
 

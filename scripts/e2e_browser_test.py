@@ -133,6 +133,8 @@ def run_e2e_tests():
     verify_github_pages_subpath_http()
 
     if not HAS_SELENIUM:
+        if os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"):
+            raise SystemExit("selenium is required in CI for headless Chromium E2E tests")
         print("[E2E] selenium not installed in local environment; GitHub Pages subpath HTTP verification passed.")
         return
 

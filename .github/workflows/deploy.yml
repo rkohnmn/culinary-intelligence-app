@@ -3,6 +3,7 @@ name: Deploy Culinary Intelligence App to GitHub Pages
 on:
   push:
     branches: ["main"]
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -41,18 +42,24 @@ jobs:
       - name: Build static production bundle for GitHub Pages
         run: npm run build
 
+      - name: Install headless browser E2E dependencies
+        run: python3 -m pip install --upgrade selenium
+
       - name: Verify GitHub Pages subpath HTTP and relative asset resolution
         run: npm run test:e2e
 
       - name: Configure GitHub Pages
+        if: github.event_name != 'pull_request'
         uses: actions/configure-pages@v5
 
       - name: Upload production artifact
+        if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3
         with:
           path: "./build_site"
 
   deploy:
+    if: github.event_name != 'pull_request'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

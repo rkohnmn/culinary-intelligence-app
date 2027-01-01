@@ -482,7 +482,12 @@ export class CulinaryStorage {
   }
 
   async importBackupJson(jsonString, options = {}) {
-    const { conflictMode = "merge" } = options;
+    const conflictMode =
+      typeof options === "string"
+        ? options
+        : options && typeof options === "object" && options.conflictMode
+          ? options.conflictMode
+          : "merge";
 
     if (typeof jsonString !== "string" || jsonString.trim().length === 0) {
       throw new Error("Import failed: Backup input is empty or not a string.");
